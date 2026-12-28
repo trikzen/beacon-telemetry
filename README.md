@@ -22,6 +22,7 @@ Real-time IoT telemetry platform: a FastAPI + SQLite backend, a WebSocket live f
 - **Automatic charts.** Charts are chosen from the data, not hard-coded per device: a numeric field becomes a line chart (one line per device), and a text field with a few distinct values becomes a bar chart of counts. A chart shows the current run only: after a long pause in the data, new readings start a fresh chart instead of being joined to old ones.
 - **Test without hardware.** A simulator script sends realistic fake events.
 - **Device authentication.** Optional API keys: each key belongs to one device, is stored only as a hash, and can be revoked on its own. Events without a valid key are rejected, and there is a per-key rate limit.
+- **User accounts.** Optional sign-in with GitHub. Each user adds their own devices and sees only those. Visitors who are not signed in see a login page (and the demo, if it is on).
 - **Demo mode.** One setting makes the server generate its own simulated devices, so a public link always shows live charts.
 - **Docker support.** One command starts everything.
 
@@ -193,7 +194,7 @@ Authentication is **off by default**, so the quick start works with no setup. Tu
 $env:BEACON_REQUIRE_KEY=1
 ```
 
-Once it is on, `POST /events` needs a valid key in an `X-API-Key` header. Viewing stays open: the dashboard, `GET /events` and the WebSocket need no key.
+Once it is on, `POST /events` needs a valid key in an `X-API-Key` header. Keys do not affect viewing: the dashboard, `GET /events` and the WebSocket need no key.
 
 ### Make a key
 
@@ -240,19 +241,59 @@ The key is checked before the event is, so a request with no key gets `401` what
 
 - Keys are long random strings. Only a SHA-256 hash is stored, so a copy of the database does not reveal them, and a lost key cannot be recovered: make a new one.
 - Never put a key in committed code. Keep it in a git-ignored file. If one leaks, revoke it and make another.
-- It does not hide data: anyone who can open the dashboard sees every device. There are no user accounts.
+- It does not hide data: keys control who can send, not who can view. To require a sign-in for viewing, turn on [user accounts](#user-accounts-github-sign-in).
 - It does not encrypt traffic. Use HTTPS (most hosts provide it) so keys are not sent in the clear.
 - The rate limit lives in memory, per server process, and resets on restart. Requests with bad keys are rejected cheaply but are not themselves limited.
 - Demo devices are generated inside the server and never pass through this check.
+
+## User accounts (GitHub sign-in)
+
+Off by default. When on, the dashboard, `GET /events` and the WebSocket need a sign-in. Beacon never sees a password: GitHub confirms who the user is, and Beacon stores only their GitHub id and username.
+
+1. On GitHub, go to **Settings > Developer settings > OAuth Apps > New OAuth App**. Set the homepage URL to `http://localhost:8000` and the authorization callback URL to `http://localhost:8000/auth/callback`.
+2. Add the lines from `.env.example` to a file named `.env` in the repository root (git ignores it). If you already have a `.env`, add them to it instead of replacing it. Fill in the client ID and a newly generated client secret.
+3. Start the server from `backend/` with the file:
+
+```bash
+python -m uvicorn main:app --reload --env-file ../.env
+```
+
+Docker Compose reads `.env` by itself.
+
+On a public server, set `BEACON_BASE_URL` to its `https://` address, and give the OAuth app the matching callback URL.
+
+- A sign-in lasts 30 days. The browser holds a random token in an `HttpOnly` cookie, and only its hash is stored.
+- With `BEACON_DEMO=1` as well, `/?demo=1` shows the simulated devices without a sign-in. They never appear in anyone's account.
+- Anyone with a GitHub account can sign in, and there is no limit yet on how many devices or events a user can store.
+
+### Connect a device
+
+A new account starts empty. Press **+ Add**, name the device, and copy the key it shows once. The device then sends events as described in [Send events with a key](#send-events-with-a-key): the key goes in the `X-API-Key` header, and `device_id` must be the name you chose. The key tells the server whose event it is, so every event needs one while accounts are on, whatever `BEACON_REQUIRE_KEY` says.
+
+A microcontroller on your Wi-Fi cannot reach `localhost`. Send to the server computer's network address instead, such as `http://192.168.1.20:8000/events`. If you start the server with Python rather than Docker, add `--host 0.0.0.0` so it accepts connections from the network.
+
+No hardware at hand? The simulator can stand in, from the repository root:
+
+```bash
+python examples/fake_device.py --device-id kitchen --key bk_YOUR_KEY --type climate --count 0
+```
+
+Events and keys stored while accounts were off have no owner. They are kept, but no account shows them, and those keys stop working until accounts are off again. The same goes for keys made with `manage_keys.py` or the admin API: with accounts on, add devices from the dashboard.
 
 ## API
 
 | Method | Path | Description |
 | :--- | :--- | :--- |
 | `GET` | `/` | The dashboard |
-| `POST` | `/events` | Submit an event (needs an `X-API-Key` header when keys are required) |
-| `GET` | `/events` | Recent events, newest first. Query: `limit` (1 to 500, default 50), `device_id` |
-| `WS` | `/ws` | Live feed of new events |
+| `POST` | `/events` | Submit an event (needs an `X-API-Key` header when keys are required or accounts are on) |
+| `GET` | `/events` | Recent events, newest first. Query: `limit` (1 to 500, default 50), `device_id`, `demo`. When accounts are on: your own events after a sign-in, or the demo's with `demo=1` |
+| `WS` | `/ws` | Live feed of new events. Same sign-in rule |
+| `GET` | `/auth/me` | Whether accounts are on, and who is signed in |
+| `GET` | `/auth/login` | Starts the GitHub sign-in |
+| `GET` | `/auth/callback` | Where GitHub sends the user back |
+| `POST` | `/auth/logout` | Signs out |
+| `GET`, `POST` | `/devices` | List your devices, or add one and get its key. Needs a sign-in |
+| `DELETE` | `/devices/{id}` | Remove a device: its key stops working, its readings are kept |
 | `GET` | `/health` | Health check. Also says whether demo mode and key checking are on (`"demo"`, `"auth_required"`) |
 | `GET` | `/docs` | Interactive API documentation (Swagger UI) |
 
@@ -276,7 +317,7 @@ Then one message per saved event, in the same shape as the items returned by `GE
   any device ── POST /events ──▶ check key* ──▶ validate (Pydantic) ──▶ save (SQLite)
  (ESP32, Pi, script)                                                        │
                                                                             ▼
-        dashboard (browser) ◀── WebSocket /ws ◀── broadcast to all clients
+        dashboard (browser) ◀── WebSocket /ws ◀── broadcast to viewers
                │
                └── GET /events (loads recent history when the page opens)
 
@@ -302,6 +343,8 @@ beacon-telemetry/
 │   ├── db.py              All SQLite code
 │   ├── ws_manager.py      Tracks WebSocket clients and broadcasts to them
 │   ├── demo.py            Demo mode: the server's own simulated devices
+│   ├── accounts.py        GitHub sign-in, sessions and sign-out
+│   ├── devices.py         The signed-in user's devices: add, list, remove
 │   ├── auth.py            API keys (hashing, key checks) and the rate limiter
 │   ├── admin.py           Optional admin API for managing keys over HTTP
 │   ├── manage_keys.py     Command-line tool: create, list and revoke keys
@@ -331,12 +374,17 @@ beacon-telemetry/
 | `BEACON_REQUIRE_KEY` | off | `1`, `true`, `yes` or `on`: events need a valid `X-API-Key` |
 | `BEACON_RATE_LIMIT` | `300` | Events per minute allowed per key. `0` means no limit |
 | `BEACON_ADMIN_TOKEN` | off | Turns on the `/admin` key-management API. Must be 20+ characters. Treat it like a password |
+| `BEACON_ACCOUNTS` | off | `1`, `true`, `yes` or `on`: viewing needs a GitHub sign-in, and each user sees only their own devices |
+| `BEACON_GITHUB_CLIENT_ID` | none | From your GitHub OAuth app. Required when accounts are on |
+| `BEACON_GITHUB_CLIENT_SECRET` | none | From your GitHub OAuth app. Required when accounts are on. Treat it like a password |
+| `BEACON_BASE_URL` | `http://localhost:8000` | The address people open. Must match the OAuth app's callback URL |
 
 ## Limitations and roadmap
 
 Current limitations:
 
-- **Authentication is off by default.** Turn on `BEACON_REQUIRE_KEY` before exposing the server. Keys control who can send data, not who can view it, and there are no user accounts.
+- **Authentication is off by default.** Turn on `BEACON_REQUIRE_KEY` before exposing the server. Keys control who can send data, and `BEACON_ACCOUNTS` controls who can view it.
+- **Accounts have no limits yet.** Anyone with a GitHub account can sign in and store as much as they like.
 - **No automated tests yet.**
 - **Charts need internet access.** Chart.js is loaded from a CDN. Without it, the device list and live feed still work.
 - **SQLite** is a good fit for one server and modest traffic, not for large fleets.
@@ -345,7 +393,7 @@ Planned, not built yet:
 
 - An example device: ESP32 with an IMU, running a small neural network on the device (TinyML)
 - MQTT ingestion alongside HTTP
-- A device registry (names, locations, firmware versions) and user accounts
+- A device registry (names, locations, firmware versions)
 - Reliable delivery from devices (buffering while offline, sequence-based de-duplication)
 - Automated tests and CI
 - CSV exporter fetaure on dashboard
