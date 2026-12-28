@@ -71,11 +71,11 @@ def clean_device_id(device_id: str) -> str:
     return device_id
 
 
-def issue_key(device_id: str) -> dict:
-    """Make a new key for a device. The returned dict is the only time the key is available."""
+def issue_key(device_id: str, user_id: int | None = None) -> dict:
+    """Make a new key for a user's device. The returned dict is the only time the key is available."""
     device_id = clean_device_id(device_id)
     key = generate_key()
-    key_id = db.create_key(device_id, hash_key(key), key[:8])
+    key_id = db.create_key(device_id, hash_key(key), key[:8], user_id)
     return {"id": key_id, "device_id": device_id, "key": key, "prefix": key[:8]}
 
 

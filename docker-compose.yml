@@ -11,6 +11,10 @@ services:
       BEACON_REQUIRE_KEY: ${BEACON_REQUIRE_KEY:-0}    # 1 = events need an API key
       BEACON_RATE_LIMIT: ${BEACON_RATE_LIMIT:-300}    # events per minute per key, 0 = no limit
       BEACON_ADMIN_TOKEN: ${BEACON_ADMIN_TOKEN:-}     # long secret that turns on the /admin API
+      BEACON_ACCOUNTS: ${BEACON_ACCOUNTS:-0}          # 1 = viewing needs a GitHub sign-in
+      BEACON_GITHUB_CLIENT_ID: ${BEACON_GITHUB_CLIENT_ID:-}
+      BEACON_GITHUB_CLIENT_SECRET: ${BEACON_GITHUB_CLIENT_SECRET:-}
+      BEACON_BASE_URL: ${BEACON_BASE_URL:-http://localhost:8000}   # the address people open
     restart: unless-stopped
 
 volumes:

@@ -11,6 +11,7 @@
   const MIN_GAP_MS = 30000;     // a pause longer than this (and 5x the usual interval) starts a new run
   const GAP_FACTOR = 5;
   const RECONNECT_MS = 2000;
+  const SIGNED_OUT = 4401;      // the server's WebSocket close code for "not signed in"
   const PALETTE = [
     "#3b82f6", "#f59e0b", "#10b981", "#ef4444",
     "#8b5cf6", "#14b8a6", "#ec4899", "#84cc16",
@@ -31,6 +32,9 @@
   const rowsEl = $("rows");
   const emptyFeedEl = $("emptyFeed");
   const demoBannerEl = $("demoBanner");
+
+  const wantsDemo = new URLSearchParams(location.search).get("demo") === "1";
+  let demoView = false;         // true while showing the public demo instead of an account
 
   const hasChart = typeof Chart !== "undefined";
 
@@ -475,7 +479,8 @@
 
   async function loadHistory() {
     try {
-      const response = await fetch("/events?limit=" + HISTORY_LIMIT);
+      const response = await fetch("/events?limit=" + HISTORY_LIMIT + (demoView ? "&demo=1" : ""));
+      if (response.status === 401) return location.reload();   // the session ended: show the login page
       if (!response.ok) throw new Error("HTTP " + response.status);
       ingest(await response.json());
       scheduleRender();
@@ -488,7 +493,7 @@
     const protocol = location.protocol === "https:" ? "wss" : "ws";
     let socket;
     try {
-      socket = new WebSocket(protocol + "://" + location.host + "/ws");
+      socket = new WebSocket(protocol + "://" + location.host + "/ws" + (demoView ? "?demo=1" : ""));
     } catch (err) {
       setTimeout(connect, RECONNECT_MS);
       return;
@@ -497,7 +502,8 @@
       setStatus(true);
       loadHistory();      // fill in anything missed while disconnected
     };
-    socket.onclose = () => {
+    socket.onclose = (ev) => {
+      if (ev.code === SIGNED_OUT) return location.reload();
       setStatus(false);
       setTimeout(connect, RECONNECT_MS);
     };
@@ -506,12 +512,185 @@
         const payload = JSON.parse(message.data);
         if (payload.type === "event") {
           ingest([payload.event]);
+          noteFirstReading(payload.event.device_id);
           scheduleRender();
         }
       } catch (err) {
         console.error("Bad message from server", err);
       }
     };
+  }
+
+  // ---- accounts ----
+  function showLogin(info) {
+    $("loginPage").hidden = false;
+    $("signInMain").href = info.login_url;
+    $("seeDemo").hidden = $("demoHint").hidden = !info.demo;
+    const problem = {
+      failed: "Sign-in didn't work. Please try again.",
+      cancelled: "Sign-in was cancelled.",
+    }[new URLSearchParams(location.search).get("login")];
+    if (problem) {
+      $("loginError").textContent = problem;
+      $("loginError").hidden = false;
+      history.replaceState(null, "", "/");   // so a reload does not repeat the message
+    }
+  }
+
+  function showAccount(info) {
+    $("demoViewBanner").hidden = !demoView;
+    $("viewDemo").hidden = demoView || !info.demo;
+    $("signInTop").hidden = Boolean(info.user);
+    $("signInTop").href = info.login_url;
+    $("account").hidden = !info.user;
+    if (info.user) $("accountName").textContent = info.user.name;
+    if (info.user && !demoView) {
+      $("devicesTitle").textContent = "Your devices";
+      noDevicesEl.textContent = "No readings yet. Add a device to start.";
+      $("addDeviceBtn").hidden = false;
+    }
+  }
+
+  $("signOutBtn").addEventListener("click", async () => {
+    try {
+      const response = await fetch("/auth/logout", { method: "POST" });
+      if (response.ok) location.href = "/";
+    } catch (err) {
+      console.warn("Could not sign out:", err);
+    }
+  });
+
+  // ---- your devices ----
+  let waitingFor = null;        // the device just added, until its first reading arrives
+
+  async function api(path, options) {
+    const response = await fetch(path, options);
+    if (response.status === 401) location.reload();
+    const body = response.status === 204 ? null : await response.json();
+    if (!response.ok) {
+      throw new Error(typeof body.detail === "string" ? body.detail : "That didn't work. Please try again.");
+    }
+    return body;
+  }
+
+  function showDeviceError(err) {
+    $("deviceError").textContent = err ? err.message : "";
+    $("deviceError").hidden = !err;
+  }
+
+  async function listOwnDevices() {
+    const list = await api("/devices");
+    $("ownDevices").hidden = list.length === 0;
+    $("ownDeviceList").replaceChildren(...list.map((device) => {
+      const li = document.createElement("li");
+      const name = document.createElement("span");
+      name.textContent = device.device_id;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn";
+      button.textContent = "Remove";
+      button.setAttribute("aria-label", "Remove " + device.device_id);
+      button.addEventListener("click", async () => {
+        // A second click confirms, because the device has to be set up again afterwards.
+        if (button.textContent === "Remove") {
+          button.textContent = "Confirm remove";
+          return;
+        }
+        try {
+          await api("/devices/" + device.id, { method: "DELETE" });
+          if (waitingFor === device.device_id) {
+            waitingFor = null;
+            $("newDevice").hidden = true;
+          }
+          await listOwnDevices();
+        } catch (err) { showDeviceError(err); }
+      });
+      li.append(name, button);
+      return li;
+    }));
+  }
+
+  function noteFirstReading(deviceId) {
+    if (deviceId !== waitingFor) return;
+    waitingFor = null;
+    $("firstReading").textContent = "First reading received. It's connected!";
+  }
+
+  $("addDeviceBtn").addEventListener("click", () => {
+    waitingFor = null;
+    showDeviceError(null);
+    $("newDevice").hidden = true;
+    $("newKey").textContent = "";
+    $("deviceDialog").showModal();
+    listOwnDevices().catch(showDeviceError);
+  });
+
+  $("deviceForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    showDeviceError(null);
+    try {
+      const added = await api("/devices", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ device_id: $("deviceName").value }),
+      });
+      waitingFor = added.device_id;
+      $("deviceName").value = "";
+      $("newDeviceTitle").textContent = added.device_id + " is ready to connect.";
+      $("newDeviceId").textContent = added.device_id;
+      $("newKey").textContent = added.key;
+      $("copyKeyBtn").textContent = "Copy";
+      $("postUrl").textContent = location.origin + "/events";
+      $("localHint").hidden = !["localhost", "127.0.0.1"].includes(location.hostname);
+      $("firstReading").textContent = "Waiting for the first reading...";
+      $("newDevice").hidden = false;
+      await listOwnDevices();
+    } catch (err) { showDeviceError(err); }
+  });
+
+  $("copyKeyBtn").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText($("newKey").textContent);
+      $("copyKeyBtn").textContent = "Copied";
+    } catch (err) {
+      getSelection().selectAllChildren($("newKey"));   // no clipboard access: select it to copy by hand
+    }
+  });
+
+  function startDashboard() {
+    $("dashboard").hidden = statusEl.hidden = clearBtn.hidden = false;
+    loadHistory();
+    connect();
+    setInterval(renderDevices, 1000);  // keeps the "last seen" text fresh
+    scheduleRender();
+  }
+
+  // Ask the server who is signed in, then show the login page or the dashboard.
+  async function start() {
+    let info;
+    try {
+      const response = await fetch("/auth/me");
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      info = await response.json();
+    } catch (err) {
+      console.warn("Could not reach the server:", err);
+      statusEl.hidden = false;
+      setStatus(false);
+      setTimeout(start, RECONNECT_MS);
+      return;
+    }
+    if (info.accounts) {
+      demoView = wantsDemo && info.demo;
+      if (!info.user && !demoView) {
+        statusEl.hidden = true;
+        showLogin(info);
+        return;
+      }
+      showAccount(info);
+    } else {
+      checkDemo();
+    }
+    startDashboard();
   }
 
   // ---- start ----
@@ -523,9 +702,5 @@
     chartsEmptyEl.hidden = true;
   }
   setTheme(currentTheme(), false);   // sync the button label with the theme already applied
-  checkDemo();
-  loadHistory();
-  connect();
-  setInterval(renderDevices, 1000);  // keeps the "last seen" text fresh
-  scheduleRender();
+  start();
 })();
