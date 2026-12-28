@@ -16,12 +16,15 @@
       document.documentElement.dataset.theme = theme;
     })();
   </script>
+  <link rel="icon" href="/static/images/favicon.ico" sizes="32x32">
+  <link rel="icon" href="/static/images/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/static/images/apple-touch-icon.png">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 
 <body>
   <header class="topbar">
-    <h1>beacon-telemetry</h1>
+    <h1 class="brand"><span class="logo" aria-hidden="true"></span>beacon-telemetry</h1>
     <div class="topbar-right">
       <span id="status" class="badge" hidden>Disconnected</span>
       <a class="btn btn-icon" href="https://github.com/trikzen/beacon-telemetry" target="_blank"
@@ -51,6 +54,7 @@
   </p>
 
   <main id="loginPage" class="login" hidden>
+    <span class="logo logo-large" aria-hidden="true"></span>
     <h2>Live charts for your devices</h2>
     <p>Connect a sensor and watch its readings arrive in real time.</p>
     <p id="loginError" class="notice" role="alert" hidden></p>
