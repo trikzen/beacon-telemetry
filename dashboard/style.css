@@ -47,6 +47,15 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.85em; }
   margin: 0 auto;
   padding: 16px 16px 0;
 }
+.brand { display: flex; align-items: center; gap: 10px; }
+.logo {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  background: url("images/logo-light.svg") center / contain no-repeat;
+}
+:root[data-theme="dark"] .logo { background-image: url("images/logo-dark.svg"); }
+.logo-large { display: block; width: 72px; height: 72px; margin: 0 auto 16px; }
 .topbar-right { display: flex; align-items: center; gap: 10px; }
 
 .badge {
