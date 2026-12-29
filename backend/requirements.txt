@@ -2,3 +2,4 @@
 # Install with:  pip install -r backend/requirements.txt
 fastapi==0.162.0
 uvicorn[standard]==0.54.0   # "standard" includes the WebSocket support
+psycopg[binary,pool]==3.3.11   # Postgres. Only used when DATABASE_URL is set

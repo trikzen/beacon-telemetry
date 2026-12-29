@@ -1,5 +1,5 @@
 # beacon-telemetry
-Real-time IoT telemetry platform: a FastAPI + SQLite backend, a WebSocket live feed, and a Chart.js dashboard. Any device that can send JSON over HTTP can feed it.
+Real-time IoT telemetry platform: a FastAPI backend with SQLite or Postgres, a WebSocket live feed, and a Chart.js dashboard. Any device that can send JSON over HTTP can feed it.
 
 **Live demo: [https://beacon.trikzen.dev](https://beacon.trikzen.dev)**
 
@@ -16,7 +16,7 @@ Real-time IoT telemetry platform: a FastAPI + SQLite backend, a WebSocket live f
 
 - **One endpoint for any device.** `POST /events` accepts a JSON event. Device-specific readings go in a free-form `data` object, so a motion sensor, a thermometer and an RFID reader all use the same API.
 - **Validation.** Every event is checked with Pydantic. Bad events get a `422` response and are never stored.
-- **Persistence.** Events are saved to SQLite and survive restarts.
+- **Persistence.** Events are saved to a local SQLite file, or to Postgres when `DATABASE_URL` is set, and survive restarts.
 - **Live updates.** Each saved event is pushed to every open dashboard over a WebSocket.
 - **Dashboard.** Connection badge, device list with last-seen times, per-device filter, live event feed, history loaded when the page opens, a Clear button, and light/dark mode.
 - **Automatic charts.** Charts are chosen from the data, not hard-coded per device: a numeric field becomes a line chart (one line per device), and a text field with a few distinct values becomes a bar chart of counts. A chart shows the current run only: after a long pause in the data, new readings start a fresh chart instead of being joined to old ones.
@@ -314,7 +314,7 @@ Then one message per saved event, in the same shape as the items returned by `GE
 ## How it works
 
 ```
-  any device ── POST /events ──▶ check key* ──▶ validate (Pydantic) ──▶ save (SQLite)
+  any device ── POST /events ──▶ check key* ──▶ validate (Pydantic) ──▶ save (database)
  (ESP32, Pi, script)                                                        │
                                                                             ▼
         dashboard (browser) ◀── WebSocket /ws ◀── broadcast to viewers
@@ -340,7 +340,7 @@ beacon-telemetry/
 ├── backend/
 │   ├── main.py            FastAPI app: endpoints, WebSocket, event handling
 │   ├── models.py          The Event schema (the data contract)
-│   ├── db.py              All SQLite code
+│   ├── db.py              All database code (SQLite and Postgres)
 │   ├── ws_manager.py      Tracks WebSocket clients and broadcasts to them
 │   ├── demo.py            Demo mode: the server's own simulated devices
 │   ├── accounts.py        GitHub sign-in, sessions and sign-out
@@ -366,7 +366,8 @@ beacon-telemetry/
 
 | Environment variable | Default | Meaning |
 | :--- | :--- | :--- |
-| `BEACON_DB` | `telemetry.db` (`/data/telemetry.db` in Docker) | Path of the SQLite database file |
+| `DATABASE_URL` | none | Address of a Postgres database. Empty means SQLite. It contains the password, so treat it like one |
+| `BEACON_DB` | `telemetry.db` (`/data/telemetry.db` in Docker) | Path of the SQLite database file. Not used when `DATABASE_URL` is set |
 | `BEACON_DASHBOARD_DIR` | `../dashboard` (next to `backend/`) | Folder containing the dashboard files |
 | `BEACON_DEMO` | off | `1`, `true`, `yes` or `on` turns demo mode on |
 | `BEACON_DEMO_INTERVAL` | `1.0` | Seconds between demo ticks (0.2 to 60) |
@@ -387,7 +388,7 @@ Current limitations:
 - **Accounts have no limits yet.** Anyone with a GitHub account can sign in and store as much as they like.
 - **No automated tests yet.**
 - **Charts need internet access.** Chart.js is loaded from a CDN. Without it, the device list and live feed still work.
-- **SQLite** is a good fit for one server and modest traffic, not for large fleets.
+- **SQLite** is a good fit for one server and modest traffic, not for large fleets. Hosts that wipe their disk on restart, such as Render's free tier, need Postgres instead.
 
 Planned, not built yet:
 
