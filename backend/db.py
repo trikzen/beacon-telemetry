@@ -1,6 +1,8 @@
 """All database code lives here, so the rest of the app never touches SQL.
 
-To swap SQLite for another database later, only this file needs to change.
+Two databases work. With DATABASE_URL set, Beacon uses that Postgres database (the live
+site, on Neon). Without it, Beacon uses a local SQLite file, so nothing needs setting up
+on a laptop. The SQL below is written to run on both.
 """
 
 import json
@@ -8,16 +10,47 @@ import os
 import sqlite3
 from collections.abc import Collection
 from contextlib import contextmanager
-from datetime import timezone
+from datetime import datetime, timedelta, timezone
 
 from models import Event
 
+# A secret, because it contains the password: never print it or commit it.
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 DB_PATH = os.environ.get("BEACON_DB", "telemetry.db")
+POSTGRES = bool(DATABASE_URL)
+
+if POSTGRES:
+    import atexit
+
+    from psycopg import Connection
+    from psycopg.rows import dict_row
+    from psycopg_pool import ConnectionPool
+
+    class PostgresConnection(Connection):
+        """Lets both databases share the queries below, which mark each value with ?."""
+
+        def execute(self, query, params=None, **options):
+            return super().execute(query.replace("?", "%s"), params, **options)
+
+    # Opening a connection to a remote database is slow, so finished ones are kept and reused.
+    # Neon sleeps when it is idle and drops them, so each one is checked before it is used.
+    _pool = ConnectionPool(
+        DATABASE_URL, connection_class=PostgresConnection,
+        min_size=0, max_size=5, timeout=30, open=False,
+        check=ConnectionPool.check_connection,
+        # Neon's "-pooler" address does not keep prepared statements reliably.
+        kwargs={"row_factory": dict_row, "prepare_threshold": None, "connect_timeout": 15},
+    )
+    atexit.register(_pool.close)
 
 
 @contextmanager
 def get_conn():
-    """Open a connection, commit on success, roll back on error, always close."""
+    """Open a connection, commit on success, roll back on error, always give it back."""
+    if POSTGRES:
+        with _pool.connection() as conn:
+            yield conn
+        return
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     try:
@@ -30,79 +63,92 @@ def get_conn():
         conn.close()
 
 
+def _now(days: int = 0) -> str:
+    """The time now, or some days from now, as text like 2026-12-28T22:04:42.123Z.
+
+    Always UTC and always the same length, so comparing the text compares the times.
+    """
+    when = datetime.now(timezone.utc) + timedelta(days=days)
+    return when.strftime("%Y-%m-%dT%H:%M:%S.") + f"{when.microsecond // 1000:03d}Z"
+
+
 def init_db() -> None:
-    """Create the events table if it doesn't exist yet."""
+    """Create any tables that don't exist yet."""
+    if POSTGRES:
+        _pool.open()
+    # The only words that differ between the two databases.
+    new_id = "BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY" if POSTGRES \
+        else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    big_int = "BIGINT" if POSTGRES else "INTEGER"
+
     with get_conn() as conn:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS events (
-                id             INTEGER PRIMARY KEY AUTOINCREMENT,
-                schema_version INTEGER NOT NULL,
-                device_id      TEXT    NOT NULL,
-                event_type     TEXT    NOT NULL,
-                sequence       INTEGER NOT NULL,
-                timestamp      TEXT    NOT NULL,
-                data           TEXT    NOT NULL,
-                received_at    TEXT    NOT NULL
-                               DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-            )
-            """
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_events_device ON events (device_id, id)"
-        )
-        # API keys. Only a hash of each key is stored, never the key itself.
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS device_keys (
-                id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                device_id   TEXT NOT NULL,
-                key_hash    TEXT NOT NULL UNIQUE,
-                key_prefix  TEXT NOT NULL,
-                created_at  TEXT NOT NULL
-                            DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-                revoked_at  TEXT
-            )
-            """
-        )
         # People who signed in with GitHub (see accounts.py).
         conn.execute(
-            """
+            f"""
             CREATE TABLE IF NOT EXISTS users (
-                id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                github_id   INTEGER UNIQUE,
+                id          {new_id},
+                github_id   {big_int} UNIQUE,
                 name        TEXT NOT NULL,
                 created_at  TEXT NOT NULL
-                            DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
             )
             """
         )
         # Signed-in browsers. Only a hash of each session token is stored.
         conn.execute(
-            """
+            f"""
             CREATE TABLE IF NOT EXISTS sessions (
                 token_hash  TEXT PRIMARY KEY,
-                user_id     INTEGER NOT NULL REFERENCES users (id),
+                user_id     {big_int} NOT NULL REFERENCES users (id),
                 expires_at  TEXT NOT NULL
             )
             """
         )
-        _add_owner_columns(conn)
+        # user_id says who owns an event or key. Empty means no owner: demo events, and
+        # anything stored while accounts were off.
+        conn.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS events (
+                id             {new_id},
+                schema_version {big_int} NOT NULL,
+                device_id      TEXT NOT NULL,
+                event_type     TEXT NOT NULL,
+                sequence       {big_int} NOT NULL,
+                timestamp      TEXT NOT NULL,
+                data           TEXT NOT NULL,
+                received_at    TEXT NOT NULL,
+                user_id        {big_int} REFERENCES users (id)
+            )
+            """
+        )
+        # API keys. Only a hash of each key is stored, never the key itself.
+        conn.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS device_keys (
+                id          {new_id},
+                device_id   TEXT NOT NULL,
+                key_hash    TEXT NOT NULL UNIQUE,
+                key_prefix  TEXT NOT NULL,
+                created_at  TEXT NOT NULL,
+                revoked_at  TEXT,
+                user_id     {big_int} REFERENCES users (id)
+            )
+            """
+        )
+        if not POSTGRES:
+            _add_owner_columns(conn)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_events_device ON events (device_id, id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_events_user ON events (user_id, id)")
 
 
 def _add_owner_columns(conn: sqlite3.Connection) -> None:
-    """Say who owns each event and key. Older databases do not have these columns yet.
-
-    Empty means no owner: demo events, and anything stored while accounts were off.
-    """
+    """Add user_id to SQLite files made before accounts existed."""
     for table in ("events", "device_keys"):
         columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
         if "user_id" not in columns:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN user_id INTEGER REFERENCES users (id)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_events_user ON events (user_id, id)")
 
 
-def _row_to_dict(row: sqlite3.Row) -> dict:
+def _row_to_dict(row) -> dict:
     item = dict(row)
     item.pop("user_id")        # who owns an event is not part of the public event format
     item["data"] = json.loads(item["data"])
@@ -120,8 +166,10 @@ def save_event(event: Event, user_id: int | None = None) -> int:
         cur = conn.execute(
             """
             INSERT INTO events
-                (schema_version, device_id, event_type, sequence, timestamp, data, user_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+                (schema_version, device_id, event_type, sequence, timestamp, data,
+                 received_at, user_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            RETURNING id
             """,
             (
                 event.schema_version,
@@ -130,10 +178,11 @@ def save_event(event: Event, user_id: int | None = None) -> int:
                 event.sequence,
                 ts.isoformat(),
                 json.dumps(event.data),
+                _now(),
                 user_id,
             ),
         )
-        return cur.lastrowid
+        return cur.fetchone()["id"]
 
 
 def get_event(event_id: int) -> dict | None:
@@ -177,9 +226,9 @@ def max_sequence(device_id: str) -> int:
     """The highest sequence number stored for a device, or 0 if it has none."""
     with get_conn() as conn:
         row = conn.execute(
-            "SELECT MAX(sequence) FROM events WHERE device_id = ?", (device_id,)
+            "SELECT MAX(sequence) AS top FROM events WHERE device_id = ?", (device_id,)
         ).fetchone()
-    return row[0] or 0
+    return row["top"] or 0
 
 
 def prune_events(keep: int, device_ids: list[str]) -> int:
@@ -210,10 +259,11 @@ def create_key(device_id: str, key_hash: str, key_prefix: str, user_id: int | No
     """Store the hash of a new key for a user's device and return the key's id."""
     with get_conn() as conn:
         cur = conn.execute(
-            "INSERT INTO device_keys (device_id, key_hash, key_prefix, user_id) VALUES (?, ?, ?, ?)",
-            (device_id, key_hash, key_prefix, user_id),
+            "INSERT INTO device_keys (device_id, key_hash, key_prefix, created_at, user_id) "
+            "VALUES (?, ?, ?, ?, ?) RETURNING id",
+            (device_id, key_hash, key_prefix, _now(), user_id),
         )
-        return cur.lastrowid
+        return cur.fetchone()["id"]
 
 
 def find_key(key_hash: str) -> dict | None:
@@ -258,9 +308,8 @@ def revoke_key(key_id: int, user_id: int | None = None) -> dict | None:
         ).fetchone():
             return None
         conn.execute(
-            "UPDATE device_keys SET revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') "
-            "WHERE id = ? AND revoked_at IS NULL",
-            (key_id,),
+            "UPDATE device_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
+            (_now(), key_id),
         )
         row = conn.execute(
             "SELECT id, device_id, key_prefix, created_at, revoked_at FROM device_keys WHERE id = ?",
@@ -272,8 +321,8 @@ def revoke_key(key_id: int, user_id: int | None = None) -> dict | None:
 def count_active_keys() -> int:
     with get_conn() as conn:
         return conn.execute(
-            "SELECT COUNT(*) FROM device_keys WHERE revoked_at IS NULL"
-        ).fetchone()[0]
+            "SELECT COUNT(*) AS n FROM device_keys WHERE revoked_at IS NULL"
+        ).fetchone()["n"]
 
 
 # ---- users and sessions ----
@@ -284,24 +333,20 @@ def save_github_user(github_id: int, name: str) -> int:
     and then taken by someone else.
     """
     with get_conn() as conn:
-        conn.execute(
-            "INSERT INTO users (github_id, name) VALUES (?, ?) "
-            "ON CONFLICT (github_id) DO UPDATE SET name = excluded.name",
-            (github_id, name),
-        )
         return conn.execute(
-            "SELECT id FROM users WHERE github_id = ?", (github_id,)
-        ).fetchone()[0]
+            "INSERT INTO users (github_id, name, created_at) VALUES (?, ?, ?) "
+            "ON CONFLICT (github_id) DO UPDATE SET name = excluded.name RETURNING id",
+            (github_id, name, _now()),
+        ).fetchone()["id"]
 
 
 def create_session(token_hash: str, user_id: int, days: int) -> None:
     """Store a new session, and clear out sessions that have expired."""
     with get_conn() as conn:
-        conn.execute("DELETE FROM sessions WHERE expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')")
+        conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (_now(),))
         conn.execute(
-            "INSERT INTO sessions (token_hash, user_id, expires_at) "
-            "VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?))",
-            (token_hash, user_id, f"+{days} days"),
+            "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)",
+            (token_hash, user_id, _now(days)),
         )
 
 
@@ -310,8 +355,8 @@ def find_session_user(token_hash: str) -> dict | None:
     with get_conn() as conn:
         row = conn.execute(
             "SELECT users.id, users.name FROM sessions JOIN users ON users.id = sessions.user_id "
-            "WHERE token_hash = ? AND expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
-            (token_hash,),
+            "WHERE token_hash = ? AND expires_at > ?",
+            (token_hash, _now()),
         ).fetchone()
     return dict(row) if row else None
 
