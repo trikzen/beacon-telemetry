@@ -63,7 +63,7 @@ def get_conn():
         conn.close()
 
 
-def _now(days: int = 0) -> str:
+def _now(days: float = 0) -> str:
     """The time now, or some days from now, as text like 2026-12-28T22:04:42.123Z.
 
     Always UTC and always the same length, so comparing the text compares the times.
@@ -160,8 +160,11 @@ def _row_to_dict(row) -> dict:
     return item
 
 
-def save_event(event: Event, user_id: int | None = None) -> int:
-    """Store one validated event for its owner and return its new row id."""
+def save_event(event: Event, user_id: int | None = None, age_s: float = 0) -> int:
+    """Store one validated event for its owner and return its new row id.
+
+    age_s stores it as if it arrived that many seconds ago. Only demo mode uses it.
+    """
     ts = event.timestamp
     if ts.tzinfo is None:  # no timezone given: assume UTC
         ts = ts.replace(tzinfo=timezone.utc)
@@ -183,7 +186,7 @@ def save_event(event: Event, user_id: int | None = None) -> int:
                 event.sequence,
                 ts.isoformat(),
                 json.dumps(event.data),
-                _now(),
+                _now(-age_s / 86400),
                 user_id,
                 event.transport,
             ),

@@ -15,7 +15,7 @@ import auth
 import devices
 from db import (count_active_keys, find_key, get_event, get_recent_events, init_db,
                 max_sequence, prune_events, save_event)
-from demo import DEMO_DEVICES, demo_enabled, run_demo
+from demo import DEMO_DEVICES, OFFLINE_DEVICES, demo_enabled, run_demo
 from models import Event
 from settings import log
 from ws_manager import DEMO_FEED, SIGNED_OUT, manager
@@ -28,7 +28,7 @@ DEMO = demo_enabled()   # BEACON_DEMO=1 makes the server generate its own demo d
 # is what says whose event it is.
 REQUIRE_KEY = auth.auth_required() or accounts.ENABLED
 limiter = auth.RateLimiter(auth.rate_limit())
-DEMO_IDS = frozenset(device_id for device_id, *_ in DEMO_DEVICES)
+DEMO_IDS = frozenset(device_id for device_id, *_ in DEMO_DEVICES + OFFLINE_DEVICES)
 
 
 @asynccontextmanager
@@ -51,7 +51,7 @@ async def lifespan(app: FastAPI):
                     auth.MIN_ADMIN_TOKEN_LENGTH)
     demo_task = None
     if DEMO:
-        demo_task = asyncio.create_task(run_demo(handle_event, max_sequence, prune_events))
+        demo_task = asyncio.create_task(run_demo(handle_event, max_sequence, prune_events, save_event))
     yield
     if demo_task:
         demo_task.cancel()
@@ -113,7 +113,7 @@ def dashboard():
 @app.get("/health")
 def health():
     return {"status": "ok", "message": "telemetry server running", "demo": DEMO,
-            "auth_required": REQUIRE_KEY}
+            "demo_devices": sorted(DEMO_IDS) if DEMO else [], "auth_required": REQUIRE_KEY}
 
 
 @app.post("/events")

@@ -70,7 +70,7 @@ Open <http://localhost:8000>. The database file `telemetry.db` is created in the
 
 ### Demo mode (no simulator needed)
 
-Set `BEACON_DEMO=1` and the server makes up six devices of its own (motion, climate and water quality, named `demo_*`). Charts move as soon as the page opens, and a banner on the dashboard says the data is simulated.
+Set `BEACON_DEMO=1` and the server makes up eight devices of its own, named `demo_*`. Six send motion, climate and water quality readings. The other two, a soil moisture sensor and a door sensor, are offline on purpose, to show the offline warning. Charts move as soon as the page opens, and a banner on the dashboard says the data is simulated.
 
 Docker (PowerShell):
 
@@ -321,7 +321,7 @@ Events and keys stored while accounts were off have no owner. They are kept, but
 | `POST` | `/auth/logout` | Signs out |
 | `GET`, `POST` | `/devices` | List your devices, or add one and get its key. Needs a sign-in |
 | `DELETE` | `/devices/{id}` | Remove a device: its key stops working, its readings are kept |
-| `GET` | `/health` | Health check. Also says whether demo mode and key checking are on (`"demo"`, `"auth_required"`) |
+| `GET` | `/health` | Health check. Also says whether demo mode and key checking are on (`"demo"`, `"auth_required"`), and lists the demo's devices (`"demo_devices"`) |
 | `GET` | `/docs` | Interactive API documentation (Swagger UI) |
 
 ### WebSocket messages
