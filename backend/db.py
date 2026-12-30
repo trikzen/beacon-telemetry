@@ -116,7 +116,8 @@ def init_db() -> None:
                 timestamp      TEXT NOT NULL,
                 data           TEXT NOT NULL,
                 received_at    TEXT NOT NULL,
-                user_id        {big_int} REFERENCES users (id)
+                user_id        {big_int} REFERENCES users (id),
+                transport      TEXT NOT NULL DEFAULT 'wifi'
             )
             """
         )
@@ -134,18 +135,22 @@ def init_db() -> None:
             )
             """
         )
-        if not POSTGRES:
-            _add_owner_columns(conn)
+        _add_missing_columns(conn)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_events_device ON events (device_id, id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_events_user ON events (user_id, id)")
 
 
-def _add_owner_columns(conn: sqlite3.Connection) -> None:
-    """Add user_id to SQLite files made before accounts existed."""
-    for table in ("events", "device_keys"):
-        columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
-        if "user_id" not in columns:
-            conn.execute(f"ALTER TABLE {table} ADD COLUMN user_id INTEGER REFERENCES users (id)")
+def _add_missing_columns(conn) -> None:
+    """Bring a database made by an older version up to date. Its readings are kept."""
+    transport = "transport TEXT NOT NULL DEFAULT 'wifi'"
+    if POSTGRES:
+        conn.execute(f"ALTER TABLE events ADD COLUMN IF NOT EXISTS {transport}")
+        return
+    owner = "user_id INTEGER REFERENCES users (id)"
+    for table, column in (("events", owner), ("device_keys", owner), ("events", transport)):
+        existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if column.split()[0] not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
 
 
 def _row_to_dict(row) -> dict:
@@ -167,8 +172,8 @@ def save_event(event: Event, user_id: int | None = None) -> int:
             """
             INSERT INTO events
                 (schema_version, device_id, event_type, sequence, timestamp, data,
-                 received_at, user_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                 received_at, user_id, transport)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             RETURNING id
             """,
             (
@@ -180,6 +185,7 @@ def save_event(event: Event, user_id: int | None = None) -> int:
                 json.dumps(event.data),
                 _now(),
                 user_id,
+                event.transport,
             ),
         )
         return cur.fetchone()["id"]

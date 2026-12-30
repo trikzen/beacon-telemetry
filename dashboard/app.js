@@ -9,13 +9,20 @@
   const MAX_CATEGORIES = 8;     // text fields with more distinct values get no chart
   const MIN_WINDOW_MS = 10000;  // shortest time span a line chart will show
   const MIN_GAP_MS = 30000;     // a pause longer than this (and 5x the usual interval) starts a new run
-  const GAP_FACTOR = 5;
+  const GAP_FACTOR = 5;         // a device that is silent for this long is also shown as offline
+  const USUAL_MS = 60000;       // assumed time between readings until a device has sent two
   const RECONNECT_MS = 2000;
   const SIGNED_OUT = 4401;      // the server's WebSocket close code for "not signed in"
   const PALETTE = [
     "#3b82f6", "#f59e0b", "#10b981", "#ef4444",
     "#8b5cf6", "#14b8a6", "#ec4899", "#84cc16",
   ];
+
+  // How a device's newest reading was sent: the icon on its card
+  const TRANSPORTS = {
+    wifi: { label: "Wi-Fi", path: "M1.5 6.2a9.5 9.5 0 0 1 13 0M4 9a6 6 0 0 1 8 0M6.4 11.6a2.5 2.5 0 0 1 3.2 0M8 13.6v.1" },
+    usb: { label: "USB", path: "M5.5 6V1.5h5V6M3.5 6h9v4a2 2 0 0 1-2 2h-5a2 2 0 0 1-2-2zM8 12v3" },
+  };
 
   // ---- page elements ----
   const $ = (id) => document.getElementById(id);
@@ -35,6 +42,7 @@
 
   const wantsDemo = new URLSearchParams(location.search).get("demo") === "1";
   let demoView = false;         // true while showing the public demo instead of an account
+  let ownDevices = false;       // true while showing a signed-in user's own devices
 
   const hasChart = typeof Chart !== "undefined";
 
@@ -42,11 +50,14 @@
   const eventsById = new Map();
   let events = [];                    // sorted oldest to newest (by id)
   let selectedDevice = "all";
+  const devices = new Map();          // device id -> its reading count, newest reading and recent times
   const deviceColors = new Map();     // device id -> colour
   const deviceUI = new Map();         // device id -> its elements in the sidebar
   const chartUI = new Map();          // chart key -> { chart, card, kind }
   let deviceIdsKey = "";
   let clearedUpToId = 0;              // events with an id at or below this were cleared from view
+  let connected = false;              // the live connection is open
+  let caughtUp = false;               // history was loaded since the live connection opened
 
   function colorFor(deviceId) {
     if (!deviceColors.has(deviceId)) {
@@ -64,12 +75,43 @@
       if (events.length && events[events.length - 1].id > e.id) outOfOrder = true;
       events.push(e);
       colorFor(e.device_id);
+      noteDevice(e);
     }
     if (outOfOrder) events.sort((a, b) => a.id - b.id);
     if (events.length > MAX_STORED) {
       const dropped = events.splice(0, events.length - MAX_STORED);
       dropped.forEach((e) => eventsById.delete(e.id));
     }
+  }
+
+  // Kept apart from the events, so a quiet device stays listed after its events are dropped.
+  function noteDevice(e) {
+    let d = devices.get(e.device_id);
+    if (!d) {
+      d = { count: 0, last: 0, newestId: 0, transport: "wifi", times: [] };
+      devices.set(e.device_id, d);
+    }
+    d.count += 1;
+    d.last = Math.max(d.last, seenMs(e) || 0);
+    if (e.id > d.newestId) {
+      d.newestId = e.id;
+      d.transport = e.transport;
+    }
+    const time = Date.parse(e.timestamp);
+    if (!Number.isNaN(time)) d.times = [...d.times, time].sort((a, b) => a - b).slice(-10);
+  }
+
+  // Offline: silent for much longer than the device's usual time between readings.
+  function isOffline(d) {
+    if (!connected || !caughtUp) return false;   // the dashboard may be the one that is cut off
+    const usual = d.times.length > 1 ? medianStep(d.times) : USUAL_MS;
+    return Date.now() - d.last > Math.max(MIN_GAP_MS, GAP_FACTOR * usual);
+  }
+
+  // The usual (median) step between times that are sorted oldest to newest
+  function medianStep(times) {
+    const steps = times.slice(1).map((t, i) => t - times[i]).sort((a, b) => a - b);
+    return steps[Math.floor(steps.length / 2)];
   }
 
   function visibleEvents() {
@@ -92,6 +134,15 @@
     const h = Math.floor(m / 60);
     if (h < 24) return h + "h ago";
     return Math.floor(h / 24) + "d ago";
+  }
+
+  function setTransport(icon, name) {
+    if (icon.dataset.transport === name) return;
+    icon.dataset.transport = name;
+    const transport = TRANSPORTS[name];
+    icon.setAttribute("aria-label", transport.label);
+    icon.querySelector("title").textContent = "Last reading came over " + transport.label;
+    icon.querySelector("path").setAttribute("d", transport.path);
   }
 
   function formatClock(ms) {
@@ -125,18 +176,7 @@
 
   // Devices (sidebar + filter dropdown)
   function renderDevices() {
-    const info = new Map();
-    for (const e of events) {
-      let d = info.get(e.device_id);
-      if (!d) {
-        d = { count: 0, last: 0 };
-        info.set(e.device_id, d);
-      }
-      d.count += 1;
-      d.last = Math.max(d.last, seenMs(e) || 0);
-    }
-
-    const ids = [...info.keys()].sort();
+    const ids = [...devices.keys()].sort();
     noDevicesEl.hidden = ids.length > 0;
 
     for (const id of ids) {
@@ -156,17 +196,27 @@
         const metaEl = document.createElement("span");
         metaEl.className = "device-meta";
         text.append(nameEl, metaEl);
-        button.append(swatch, text);
+        const svg = "http://www.w3.org/2000/svg";
+        const icon = document.createElementNS(svg, "svg");
+        icon.setAttribute("class", "transport");
+        icon.setAttribute("viewBox", "0 0 16 16");
+        icon.setAttribute("role", "img");
+        icon.append(document.createElementNS(svg, "title"), document.createElementNS(svg, "path"));
+        button.append(swatch, text, icon);
         button.addEventListener("click", () => {
           setFilter(selectedDevice === id ? "all" : id);
         });
         li.appendChild(button);
-        ui = { li, button, metaEl };
+        ui = { li, button, metaEl, icon };
         deviceUI.set(id, ui);
       }
-      const d = info.get(id);
-      ui.metaEl.textContent =
-        d.count + (d.count === 1 ? " event" : " events") + " · " + ago(d.last);
+      const d = devices.get(id);
+      const offline = isOffline(d);
+      ui.metaEl.textContent = offline
+        ? "Offline · last seen " + ago(d.last)
+        : d.count + (d.count === 1 ? " event" : " events") + " · " + ago(d.last);
+      ui.button.classList.toggle("offline", offline);
+      setTransport(ui.icon, d.transport);
       ui.button.classList.toggle("active", selectedDevice === id);
     }
 
@@ -421,6 +471,7 @@
     if (events.length) clearedUpToId = Math.max(clearedUpToId, events[events.length - 1].id);
     events = [];
     eventsById.clear();
+    devices.clear();
     selectedDevice = "all";
     filterEl.value = "all";
     render();
@@ -463,6 +514,7 @@
 
   // ---- connection ----
   function setStatus(live) {
+    connected = live;
     statusEl.textContent = live ? "Live" : "Disconnected: retrying...";
     statusEl.classList.toggle("live", live);
   }
@@ -483,10 +535,22 @@
       if (response.status === 401) return location.reload();   // the session ended: show the login page
       if (!response.ok) throw new Error("HTTP " + response.status);
       ingest(await response.json());
+      caughtUp = true;
       scheduleRender();
+      if (ownDevices) await loadQuietDevices();
     } catch (err) {
       console.warn("Could not load history:", err);
     }
+  }
+
+  // Busy devices can fill the whole history. Fetch the last readings of any device it left out,
+  // so an offline device does not disappear from the list when the page is reloaded.
+  async function loadQuietDevices() {
+    const quiet = (await api("/devices")).filter((device) => !devices.has(device.device_id));
+    for (const device of quiet) {
+      ingest(await api("/events?limit=10&device_id=" + encodeURIComponent(device.device_id)));
+    }
+    if (quiet.length) scheduleRender();
   }
 
   function connect() {
@@ -500,6 +564,7 @@
     }
     socket.onopen = () => {
       setStatus(true);
+      caughtUp = false;
       loadHistory();      // fill in anything missed while disconnected
     };
     socket.onclose = (ev) => {
@@ -544,7 +609,8 @@
     $("signInTop").href = info.login_url;
     $("account").hidden = !info.user;
     if (info.user) $("accountName").textContent = info.user.name;
-    if (info.user && !demoView) {
+    ownDevices = Boolean(info.user) && !demoView;
+    if (ownDevices) {
       $("devicesTitle").textContent = "Your devices";
       noDevicesEl.textContent = "No readings yet. Add a device to start.";
       $("addDeviceBtn").hidden = false;
