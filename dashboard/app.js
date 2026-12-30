@@ -17,6 +17,12 @@
     "#8b5cf6", "#14b8a6", "#ec4899", "#84cc16",
   ];
 
+  // How a device's newest reading was sent: the icon on its card
+  const TRANSPORTS = {
+    wifi: { label: "Wi-Fi", path: "M1.5 6.2a9.5 9.5 0 0 1 13 0M4 9a6 6 0 0 1 8 0M6.4 11.6a2.5 2.5 0 0 1 3.2 0M8 13.6v.1" },
+    usb: { label: "USB", path: "M5.5 6V1.5h5V6M3.5 6h9v4a2 2 0 0 1-2 2h-5a2 2 0 0 1-2-2zM8 12v3" },
+  };
+
   // ---- page elements ----
   const $ = (id) => document.getElementById(id);
   const statusEl = $("status");
@@ -94,6 +100,15 @@
     return Math.floor(h / 24) + "d ago";
   }
 
+  function setTransport(icon, name) {
+    if (icon.dataset.transport === name) return;
+    icon.dataset.transport = name;
+    const transport = TRANSPORTS[name];
+    icon.setAttribute("aria-label", transport.label);
+    icon.querySelector("title").textContent = "Last reading came over " + transport.label;
+    icon.querySelector("path").setAttribute("d", transport.path);
+  }
+
   function formatClock(ms) {
     return new Date(ms).toLocaleTimeString();
   }
@@ -134,6 +149,7 @@
       }
       d.count += 1;
       d.last = Math.max(d.last, seenMs(e) || 0);
+      d.transport = e.transport;      // events are oldest to newest, so the newest wins
     }
 
     const ids = [...info.keys()].sort();
@@ -156,17 +172,24 @@
         const metaEl = document.createElement("span");
         metaEl.className = "device-meta";
         text.append(nameEl, metaEl);
-        button.append(swatch, text);
+        const svg = "http://www.w3.org/2000/svg";
+        const icon = document.createElementNS(svg, "svg");
+        icon.setAttribute("class", "transport");
+        icon.setAttribute("viewBox", "0 0 16 16");
+        icon.setAttribute("role", "img");
+        icon.append(document.createElementNS(svg, "title"), document.createElementNS(svg, "path"));
+        button.append(swatch, text, icon);
         button.addEventListener("click", () => {
           setFilter(selectedDevice === id ? "all" : id);
         });
         li.appendChild(button);
-        ui = { li, button, metaEl };
+        ui = { li, button, metaEl, icon };
         deviceUI.set(id, ui);
       }
       const d = info.get(id);
       ui.metaEl.textContent =
         d.count + (d.count === 1 ? " event" : " events") + " · " + ago(d.last);
+      setTransport(ui.icon, d.transport);
       ui.button.classList.toggle("active", selectedDevice === id);
     }
 

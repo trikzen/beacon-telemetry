@@ -18,6 +18,7 @@ Real-time IoT telemetry platform: a FastAPI backend with SQLite or Postgres, a W
 - **Validation.** Every event is checked with Pydantic. Bad events get a `422` response and are never stored.
 - **Persistence.** Events are saved to a local SQLite file, or to Postgres when `DATABASE_URL` is set, and survive restarts.
 - **Live updates.** Each saved event is pushed to every open dashboard over a WebSocket.
+- **Wi-Fi or USB.** A board can also send its readings through a USB cable, with no Wi-Fi. An icon on each device shows which one it used last.
 - **Dashboard.** Connection badge, device list with last-seen times, per-device filter, live event feed, history loaded when the page opens, a Clear button, and light/dark mode.
 - **Automatic charts.** Charts are chosen from the data, not hard-coded per device: a numeric field becomes a line chart (one line per device), and a text field with a few distinct values becomes a bar chart of counts. A chart shows the current run only: after a long pause in the data, new readings start a fresh chart instead of being joined to old ones.
 - **Test without hardware.** A simulator script sends realistic fake events.
@@ -141,6 +142,7 @@ Anything that can make an HTTP request can be a device: a microcontroller, a Ras
 | `timestamp` | Unix seconds or ISO 8601 string | yes | When the reading happened (stored as UTC) |
 | `data` | object | no | The reading itself. Any fields you like |
 | `schema_version` | integer, 1 or more | no | Version of this format. Defaults to `1` |
+| `transport` | `wifi` or `usb` | no | How the reading left the device. Defaults to `wifi`. The USB bridge sets it to `usb` |
 
 ### Example
 
@@ -179,12 +181,36 @@ Response:
     "sequence": 1,
     "timestamp": "2026-10-31T12:00:00+00:00",
     "data": { "temperature": 22.5, "humidity": 41 },
-    "received_at": "2026-10-31T12:00:00.123Z"
+    "received_at": "2026-10-31T12:00:00.123Z",
+    "transport": "wifi"
   }
 }
 ```
 
 A missing or invalid field returns `422` with a message naming the field. The event is not stored.
+
+## Send events over USB
+
+For testing a sensor at your desk, or anywhere without Wi-Fi. The board prints each reading as one line of JSON, and a script on your computer sends it to Beacon:
+
+```
+ESP32 ── USB cable ──▶ usb_bridge.py ── POST /events ──▶ Beacon
+```
+
+1. Open `examples/beacon_usb/beacon_usb.ino` in the Arduino IDE, set `DEVICE_ID`, and upload it. Then close the Serial Monitor, because only one program can use the port.
+2. Run the bridge from the repository root:
+
+```bash
+pip install pyserial
+python examples/usb_bridge.py
+```
+
+It finds the board and sends to `http://localhost:8000/events`, so nothing leaves your computer. If Beacon needs keys, add `--key bk_YOUR_KEY` (or set `BEACON_API_KEY`), using the key made for that `DEVICE_ID`. Use `--port COM5` to choose a port, and `--url` to send to another server.
+
+- Any board works if it prints the [event format](#event-format), one event per line, at 115200 baud. Leave out `timestamp` and the bridge fills it in. Other text the board prints is shown, not sent.
+- The computer has to stay on and keep the bridge running.
+- If Beacon can't be reached, the bridge keeps up to 1000 readings and sends them when it is back. Closing the bridge loses them.
+- The limit of 300 events per minute per key applies here too.
 
 ## Authentication (API keys)
 
@@ -326,7 +352,7 @@ Then one message per saved event, in the same shape as the items returned by `GE
 
 A few design choices:
 
-- **One processing function.** `handle_event()` in `backend/main.py` is the single place where an already-validated event is saved and broadcast. Any new way of receiving data (MQTT, a serial bridge) only needs to call it.
+- **One processing function.** `handle_event()` in `backend/main.py` is the single place where an already-validated event is saved and broadcast. Any new way of receiving data (such as MQTT) only needs to call it.
 - **Storage is isolated.** All SQL lives in `backend/db.py`, so the database can be swapped without touching the endpoints or the dashboard.
 - **The server stays responsive.** Blocking database calls run in a worker thread, so a slow write does not stall other devices or open dashboards.
 - **No duplicates on reconnect.** The dashboard reloads recent history whenever its WebSocket reconnects, and de-duplicates by event id.
@@ -355,7 +381,9 @@ beacon-telemetry/
 │   ├── style.css          styling, plus the light and dark themes
 │   └── app.js             live WebSockets feed, charts and device filter
 ├── examples/
-│   └── fake_device.py     Simulated devices for testing without hardware
+│   ├── fake_device.py     Simulated devices for testing without hardware
+│   ├── usb_bridge.py      Sends readings from a USB board to Beacon
+│   └── beacon_usb/        ESP32 sketch that prints readings over USB
 ├── docs/                  Screenshots
 ├── Dockerfile
 ├── docker-compose.yml
