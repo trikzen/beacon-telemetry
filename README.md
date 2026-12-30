@@ -19,6 +19,7 @@ Real-time IoT telemetry platform: a FastAPI backend with SQLite or Postgres, a W
 - **Persistence.** Events are saved to a local SQLite file, or to Postgres when `DATABASE_URL` is set, and survive restarts.
 - **Live updates.** Each saved event is pushed to every open dashboard over a WebSocket.
 - **Wi-Fi or USB.** A board can also send its readings through a USB cable, with no Wi-Fi. An icon on each device shows which one it used last.
+- **Offline warning.** A device turns red in the list when it goes silent for more than 30 seconds and 5 times its usual time between readings.
 - **Dashboard.** Connection badge, device list with last-seen times, per-device filter, live event feed, history loaded when the page opens, a Clear button, and light/dark mode.
 - **Automatic charts.** Charts are chosen from the data, not hard-coded per device: a numeric field becomes a line chart (one line per device), and a text field with a few distinct values becomes a bar chart of counts. A chart shows the current run only: after a long pause in the data, new readings start a fresh chart instead of being joined to old ones.
 - **Test without hardware.** A simulator script sends realistic fake events.
