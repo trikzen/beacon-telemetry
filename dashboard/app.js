@@ -537,7 +537,7 @@
       ingest(await response.json());
       caughtUp = true;
       scheduleRender();
-      if (ownDevices) await loadQuietDevices();
+      await loadQuietDevices();
     } catch (err) {
       console.warn("Could not load history:", err);
     }
@@ -546,9 +546,12 @@
   // Busy devices can fill the whole history. Fetch the last readings of any device it left out,
   // so an offline device does not disappear from the list when the page is reloaded.
   async function loadQuietDevices() {
-    const quiet = (await api("/devices")).filter((device) => !devices.has(device.device_id));
-    for (const device of quiet) {
-      ingest(await api("/events?limit=10&device_id=" + encodeURIComponent(device.device_id)));
+    const ids = ownDevices
+      ? (await api("/devices")).map((device) => device.device_id)
+      : (await api("/health")).demo_devices;      // empty unless demo mode is on
+    const quiet = ids.filter((id) => !devices.has(id));
+    for (const id of quiet) {
+      ingest(await api("/events?limit=10&device_id=" + encodeURIComponent(id) + (demoView ? "&demo=1" : "")));
     }
     if (quiet.length) scheduleRender();
   }
