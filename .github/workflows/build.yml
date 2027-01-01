@@ -1,0 +1,15 @@
+# Runs on every push: builds the Docker image and checks that the app loads.
+name: Build
+
+on: push
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t beacon .
+      - run: docker run --rm beacon python -c "import main"
